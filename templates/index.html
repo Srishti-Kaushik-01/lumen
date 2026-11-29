@@ -1,0 +1,726 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="/static/logo.png" type="image/png">
+<title>Lumen — Research Assistant</title>
+<style nonce="{{ nonce }}">
+:root {
+  color-scheme: light;
+  --ink: #211e32;
+  --muted: #625e73;
+  --accent: #5035a1;
+  --accent-dark: #3e2784;
+  --wash: #efeafa;
+  --line: #e4dfec;
+  --control: #8a8499;
+  --surface: #fff;
+  --page: #fbfafd;
+  --rail: #f6f4f9;
+  --danger: #8e2456;
+  --r-sm: 6px;
+  --r-md: 10px;
+  --r-lg: 16px;
+  --shadow: 0 1px 2px #0000000d, 0 4px 12px #0000000a;
+  --ease: cubic-bezier(.2, 0, 0, 1);
+  font: 16px/1.55 "Segoe UI", system-ui, sans-serif;
+  color: var(--ink);
+  background: var(--page);
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+button, input, textarea { font: inherit; color: inherit; }
+button, summary { cursor: pointer; }
+button, a, input, textarea, summary { -webkit-tap-highlight-color: transparent; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button { border: 0; background: transparent; }
+button:disabled { opacity: .6; cursor: wait; }
+a { color: var(--accent); }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.layout { min-height: 100vh; display: grid; grid-template-columns: 248px minmax(0, 1fr); }
+.rail { display: flex; flex-direction: column; padding: 24px 16px 16px; border-right: 1px solid var(--line); background: var(--rail); }
+.brand { display: flex; gap: 8px; align-items: center; margin: 0 8px 24px; font-size: 1.2rem; font-weight: 600; letter-spacing: -.02em; color: var(--ink); text-decoration: none; }
+.mark { width: 32px; aspect-ratio: 1; display: inline-block; flex-shrink: 0; border-radius: var(--r-md); background: center / contain no-repeat url("/static/logo.png"); }
+.new { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 8px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); text-align: left; font-weight: 500; transition: background-color .15s var(--ease); }
+.new svg { color: var(--accent); flex-shrink: 0; }
+.rail h2 { margin: 24px 8px 8px; color: var(--muted); font-size: .85rem; font-weight: 500; }
+.recent { display: grid; gap: 4px; max-height: 62vh; overflow: auto; }
+.recent button { min-height: 36px; text-align: left; border-radius: var(--r-sm); padding: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: background-color .15s var(--ease); }
+.recent button:hover, .new:hover { background: var(--wash); }
+.recent button[aria-current] { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); font-weight: 500; }
+.rail-note { margin: 4px 8px; color: var(--muted); font-size: .88rem; }
+.work { display: flex; flex-direction: column; min-width: 0; background: var(--surface); }
+.top { display: flex; align-items: center; gap: 12px; min-height: 64px; padding: 12px clamp(16px, 4vw, 40px); border-bottom: 1px solid var(--line); }
+.top-label { flex: 1; font-size: .92rem; font-weight: 500; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mobile-toggle { display: none; }
+.quiet, .primary { min-height: 36px; padding: 8px 16px; border-radius: var(--r-md); white-space: nowrap; font-size: .9rem; font-weight: 500; transition: background-color .15s var(--ease); }
+.quiet { background: var(--surface); border: 1px solid var(--control); }
+.quiet:hover { background: var(--wash); }
+.primary { color: #fff; background: var(--accent); }
+.primary:hover { background: var(--accent-dark); }
+.primary.danger { color: #fff; background: var(--danger); }
+.primary.danger:hover { background: #721c45; }
+.shell { width: min(960px, 100%); margin: 0 auto; padding: 48px 32px 24px; }
+.shell.start { width: min(792px, 100%); padding-top: clamp(64px, 13vh, 144px); }
+.intro { text-align: center; }
+.intro .mark { margin-bottom: 16px; width: 48px; border-radius: var(--r-md); }
+h1 { font: 500 clamp(2.2rem, 5vw, 3.9rem)/1.06 Georgia, serif; letter-spacing: -.04em; margin: 0; }
+.intro p { color: var(--muted); margin: 16px auto 28px; max-width: 512px; }
+.composer { background: var(--surface); border: 1px solid var(--control); border-radius: var(--r-lg); padding: 12px; box-shadow: var(--shadow); transition: border-color .15s var(--ease), box-shadow .15s var(--ease); }
+.composer:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--wash), var(--shadow); }
+.composer textarea { display: block; width: 100%; resize: vertical; min-height: 80px; max-height: 232px; padding: 4px; border: 0; background: transparent; outline: none; }
+.composer footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.composer small { color: var(--muted); padding-left: 4px; }
+kbd { font: .78rem/1 ui-monospace, Consolas, monospace; padding: 2px 4px; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: var(--r-sm); background: var(--page); }
+.examples { margin: 20px 0; display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
+.example { min-height: 32px; border: 1px solid var(--line); background: var(--surface); border-radius: var(--r-md); padding: 4px 12px; color: var(--accent); font-size: .86rem; transition: background-color .15s var(--ease); }
+.example:hover { background: var(--wash); }
+.status { margin: 12px 0 0; color: var(--muted); min-height: 1.5em; }
+.status.error, .auth-error { color: var(--danger); }
+.thread-heading { display: flex; justify-content: space-between; align-items: start; gap: 12px; margin-bottom: 24px; }
+.thread-heading h1 { font-size: clamp(1.8rem, 4vw, 2.7rem); overflow-wrap: anywhere; }
+.turns { display: grid; gap: 24px; margin-bottom: 24px; }
+.turn, .pending { border: 1px solid var(--line); border-radius: var(--r-lg); padding: clamp(16px, 3vw, 24px); background: var(--surface); }
+.turn:focus { outline: none; }
+.turn:focus-visible { outline: 2px solid var(--accent); }
+.turn h2, .pending h2 { font-size: 1.16rem; font-weight: 600; line-height: 1.4; margin: 0 0 16px; overflow-wrap: anywhere; }
+.turn h3 { font-size: .94rem; font-weight: 600; margin: 0 0 8px; }
+.turn p { margin: 0 0 8px; color: var(--muted); overflow-wrap: anywhere; }
+.answer { margin: 0 0 12px; color: var(--ink) !important; font-size: 1.04rem; line-height: 1.7; }
+.answer-label { display: inline-block; margin-bottom: 8px; color: var(--accent); font-size: .875rem; font-weight: 600; }
+.overview { font-size: .9rem; }
+.finding { margin-bottom: 8px; overflow-wrap: anywhere; }
+.finding-list { padding-left: 20px; margin: 8px 0 16px; }
+.citation { display: inline-flex; align-items: center; min-height: 24px; color: var(--accent); font-weight: 600; font-size: .8rem; font-variant-numeric: tabular-nums; padding: 2px 6px; background: var(--wash); border-radius: var(--r-sm); text-decoration: none; }
+.citation:hover { background: #e2daf6; }
+.sources { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 16px; }
+.sources summary { color: var(--accent); font-weight: 500; }
+.source-card { display: grid; gap: 4px; padding: 8px 12px; margin-top: 8px; border: 1px solid var(--line); border-radius: var(--r-md); scroll-margin: 96px; transition: background-color .3s var(--ease); }
+.source-card:focus-visible, .source-card:focus { outline: 2px solid var(--accent); outline-offset: 0; background: var(--wash); }
+.source-card small { color: var(--muted); }
+.source-card a { overflow-wrap: anywhere; }
+.card-actions { display: flex; gap: 16px; }
+.source-card .copy, .source-card .back { justify-self: start; color: var(--accent); font-size: .82rem; font-weight: 500; padding: 0; }
+.notice { padding: 8px 12px; background: var(--rail); border-radius: var(--r-sm); font-size: .9rem; }
+.pending .skeleton { height: 12px; border-radius: var(--r-sm); background: var(--wash); margin: 12px 0; }
+.pending .skeleton:nth-of-type(2) { width: 88%; }
+.pending .skeleton:nth-of-type(3) { width: 64%; }
+.stage { color: var(--muted); font-size: .9rem; }
+dialog { width: min(420px, calc(100% - 32px)); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 24px; box-shadow: 0 16px 48px #2116301f; color: var(--ink); }
+dialog::backdrop { background: #21163052; }
+dialog h2 { margin: 0 0 12px; }
+dialog label, dialog input { display: block; width: 100%; }
+dialog label { margin: 12px 0; font-weight: 500; }
+dialog input { margin-top: 4px; min-height: 40px; padding: 8px 12px; border: 1px solid var(--control); border-radius: var(--r-sm); }
+dialog input[aria-invalid=true] { border-color: var(--danger); }
+dialog footer { display: flex; justify-content: space-between; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+.link { color: var(--accent); text-decoration: underline; padding: 4px 0; }
+.google { display: block; text-align: center; text-decoration: none; padding: 8px 12px; margin-bottom: 4px; }
+.divider { margin: 12px 0 0; text-align: center; font-size: .9em; color: var(--muted); }
+.filter { width: 100%; min-height: 36px; margin: 0 0 8px; padding: 8px 12px; border: 1px solid var(--control); border-radius: var(--r-sm); background: var(--surface); }
+.thread-actions { display: flex; gap: 8px; flex-shrink: 0; }
+dialog.wide { width: min(560px, calc(100% - 32px)); }
+.profile { display: grid; gap: 4px; margin-bottom: 16px; }
+.profile small { color: var(--muted); }
+.name-form { display: flex; gap: 8px; align-items: end; margin: 0 0 16px; }
+.name-form label { flex: 1; margin: 0; }
+dialog label small { font-weight: 400; color: var(--muted); }
+.stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 16px; }
+.stats div { border: 1px solid var(--line); border-radius: var(--r-md); padding: 12px; text-align: center; background: var(--page); }
+.stats strong { display: block; font-size: 1.45rem; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--ink); }
+.stats span { color: var(--muted); font-size: .82rem; }
+.panel { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
+.panel h3 { margin: 0 0 4px; font-size: 1rem; font-weight: 600; }
+.form-note { margin: 8px 0 0; font-size: .9rem; }
+.form-note.error { color: var(--danger); }
+.danger { color: var(--danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .intro, .turn { animation: reveal .3s var(--ease) both; }
+  .pending .skeleton { animation: fade 1.6s ease-in-out infinite alternate; }
+}
+@keyframes reveal { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+@keyframes fade { from { opacity: 1; } to { opacity: .45; } }
+@media (pointer: coarse) {
+  .recent button, .quiet, .primary, .example, .new { min-height: 44px; }
+  .citation { min-height: 32px; padding: 4px 8px; }
+}
+@media (max-width: 730px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .mobile-toggle { display: inline-block; }
+  .rail { display: none; }
+  .rail.open { display: flex; position: fixed; inset: 0 16% 0 0; z-index: 10; overflow: auto; }
+  .backdrop { position: fixed; inset: 0; z-index: 9; background: #2116304d; }
+  .rail .brand { margin-bottom: 12px; }
+  .recent { max-height: none; }
+  .shell { padding-inline: 16px; }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <div class="backdrop" id="backdrop" hidden></div>
+  <aside class="rail" id="rail" aria-label="Conversation navigation">
+    <a class="brand" href="/"><span class="mark" aria-hidden="true"></span> Lumen</a>
+    <button class="new" id="new"><svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M8 3v10M3 8h10"/></svg> New conversation</button>
+    <h2>Recent conversations</h2>
+    <input class="filter" id="filter" type="search" placeholder="Search conversations" aria-label="Search conversations" hidden>
+    <nav class="recent" id="recent" aria-label="Recent conversations"></nav>
+    <p class="rail-note" id="history-note">Sign in to save your research.</p>
+  </aside>
+  <main class="work">
+    <header class="top">
+      <button class="quiet mobile-toggle" id="mobile" aria-controls="rail" aria-expanded="false">History</button>
+      <div class="top-label" id="top-label">Research assistant</div>
+      <button class="quiet" id="account">Sign in</button>
+    </header>
+    <div class="shell start" id="shell">
+      <section class="intro" id="intro" aria-labelledby="home-title">
+        <span class="mark" aria-hidden="true"></span>
+        <h1 id="home-title">What are you researching?</h1>
+        <p>Ask a question, explore the literature, and follow the evidence with linked citations.</p>
+      </section>
+      <section id="thread" aria-label="Current conversation" hidden>
+        <div class="thread-heading"><h1 id="title"></h1>
+          <div class="thread-actions"><button class="quiet" id="rename">Rename</button><button class="quiet danger" id="remove">Delete</button></div>
+        </div>
+        <div class="turns" id="turns"></div>
+      </section>
+      <form class="composer" id="composer">
+        <label for="question" class="sr-only">Research question</label>
+        <textarea id="question" placeholder="Ask a research question" maxlength="700" required aria-describedby="composer-hint"></textarea>
+        <footer><small id="composer-hint"><kbd>Enter</kbd> to search · <kbd>Shift</kbd> + <kbd>Enter</kbd> for a new line</small><button type="submit" class="primary" id="submit">Search literature</button></footer>
+      </form>
+      <p class="status" id="status" role="status" aria-live="polite"></p>
+      <div class="examples" id="examples" aria-label="Example questions">
+        <button class="example" type="button" data-query="How does retrieval-augmented generation work?">Retrieval-augmented generation</button>
+        <button class="example" type="button" data-query="How does Sentence-BERT compare sentence similarity?">Sentence similarity</button>
+        <button class="example" type="button" data-query="How does BEIR evaluate information retrieval?">Retrieval benchmarks</button>
+      </div>
+    </div>
+  </main>
+</div>
+<dialog id="auth" aria-labelledby="auth-title">
+  <h2 id="auth-title">Sign in</h2>
+  <a class="quiet google" id="google" href="/auth/google" hidden>Continue with Google</a>
+  <p class="divider" id="google-divider" hidden>or use your email</p>
+  <form id="auth-form">
+    <label id="name-label" hidden>Name <small>(optional)</small><input id="name" autocomplete="name" maxlength="80"></label>
+    <label>Email<input id="email" type="email" autocomplete="email" required maxlength="254" autofocus aria-describedby="auth-error"></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" required minlength="8" maxlength="128" aria-describedby="auth-error"></label>
+    <p class="auth-error" id="auth-error" role="alert" hidden></p>
+    <button class="link" type="button" id="switch-auth">Create an account</button>
+    <footer><button class="quiet" type="button" id="cancel">Cancel</button><button class="primary" id="auth-submit" type="submit">Sign in</button></footer>
+  </form>
+</dialog>
+<dialog id="confirm" aria-labelledby="confirm-title">
+  <h2 id="confirm-title">Delete this conversation?</h2>
+  <p>“<span id="confirm-name"></span>” and its saved answers will be removed. This cannot be undone.</p>
+  <form method="dialog"><footer><button class="quiet" value="cancel" autofocus>Cancel</button><button class="primary danger" value="delete">Delete</button></footer></form>
+</dialog>
+<dialog id="account-panel" class="wide" aria-labelledby="account-title">
+  <h2 id="account-title">Your account</h2>
+  <div class="profile"><strong id="account-name"></strong><span id="account-email"></span><small id="account-meta"></small></div>
+  <form class="name-form" id="name-form">
+    <label>Display name<input id="name-input" maxlength="80" autocomplete="name"></label>
+    <button class="quiet" type="submit">Save name</button>
+  </form>
+  <div class="stats">
+    <div><strong id="stat-conversations">0</strong><span>Conversations</span></div>
+    <div><strong id="stat-questions">0</strong><span>Questions asked</span></div>
+    <div><strong id="stat-sources">0</strong><span>Sources cited</span></div>
+  </div>
+  <form class="panel" id="password-form">
+    <h3 id="password-title">Change password</h3>
+    <label id="current-label">Current password<input id="current-password" type="password" autocomplete="current-password" maxlength="128"></label>
+    <label>New password<input id="new-password" type="password" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+    <p class="form-note" id="password-note" role="alert" hidden></p>
+    <footer><span></span><button class="primary" id="password-submit" type="submit">Update password</button></footer>
+  </form>
+  <div class="panel">
+    <h3>Danger zone</h3>
+    <p class="form-note">Deleting your account removes every conversation and saved answer.</p>
+    <footer><button class="quiet danger" type="button" id="delete-account">Delete account…</button><span></span></footer>
+  </div>
+  <footer><button class="quiet" type="button" id="account-close">Close</button><button class="primary" type="button" id="sign-out">Sign out</button></footer>
+</dialog>
+<dialog id="delete-account-dialog" aria-labelledby="delete-account-title">
+  <h2 id="delete-account-title">Delete your account?</h2>
+  <p>This permanently deletes your account and all saved research. Type your email address to confirm.</p>
+  <form id="delete-account-form">
+    <label>Email address<input id="delete-confirm" type="email" required autocomplete="off" autofocus aria-describedby="delete-note"></label>
+    <p class="form-note error" id="delete-note" role="alert" hidden></p>
+    <footer><button class="quiet" type="button" id="delete-cancel">Cancel</button><button class="primary danger" type="submit">Delete account</button></footer>
+  </form>
+</dialog>
+<dialog id="rename-dialog" aria-labelledby="rename-title">
+  <h2 id="rename-title">Rename conversation</h2>
+  <form id="rename-form">
+    <label>Title<input id="rename-input" required maxlength="120" autofocus aria-describedby="rename-note"></label>
+    <p class="form-note error" id="rename-note" role="alert" hidden></p>
+    <footer><button class="quiet" type="button" id="rename-cancel">Cancel</button><button class="primary" type="submit">Save</button></footer>
+  </form>
+</dialog>
+<script nonce="{{ nonce }}">
+class ResearchWorkspace {
+  constructor() {
+    this.el = Object.fromEntries([...document.querySelectorAll("[id]")].map(node => [node.id, node]));
+    this.session = {};
+    this.current = null;
+    this.pending = null;
+    this.busy = false;
+    this.authMode = "login";
+  }
+
+  async api(path, method = "GET", body) {
+    const headers = {Accept: "application/json"};
+    if (method !== "GET") headers["X-CSRF-Token"] = this.session.csrf || "";
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+    if (response.status === 204) return null;
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || "The request failed. Please try again.");
+    return result;
+  }
+
+  node(tag, content, className) {
+    const element = document.createElement(tag);
+    if (content) element.textContent = content;
+    if (className) element.className = className;
+    return element;
+  }
+
+  async start() {
+    const e = this.el;
+    e.composer.addEventListener("submit", event => { event.preventDefault(); this.search(); });
+    e.question.addEventListener("keydown", event => {
+      if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); e.composer.requestSubmit(); }
+    });
+    document.addEventListener("keydown", event => {
+      if (!e.rail.classList.contains("open")) return;
+      if (event.key === "Escape") { this.closeRail(); e.mobile.focus(); return; }
+      if (event.key === "Tab") {
+        // Keep keyboard focus inside the open history panel.
+        const items = [...e.rail.querySelectorAll("a, button, input")].filter(item => !item.hidden && item.offsetParent);
+        const first = items[0], last = items.at(-1);
+        if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+        else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+      }
+    });
+    e.backdrop.addEventListener("click", () => { this.closeRail(); e.mobile.focus(); });
+    // An error border stays only until the person edits the field.
+    for (const input of document.querySelectorAll("dialog input")) {
+      input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
+    }
+    e.new.addEventListener("click", () => {
+      if (!this.busy) { this.show(null); e.question.value = ""; this.setStatus(""); this.closeRail(); e.question.focus(); }
+    });
+    e.mobile.addEventListener("click", () => {
+      const open = e.rail.classList.toggle("open");
+      e.backdrop.hidden = !open;
+      e.mobile.setAttribute("aria-expanded", String(open));
+      if (open) e.new.focus();
+    });
+    e.account.addEventListener("click", () => this.accountAction());
+    e.cancel.addEventListener("click", () => e.auth.close());
+    e["switch-auth"].addEventListener("click", () => this.authView(this.authMode === "login" ? "register" : "login"));
+    e["auth-form"].addEventListener("submit", event => { event.preventDefault(); this.authenticate(); });
+    e.remove.addEventListener("click", () => {
+      if (!this.busy && this.current) { e["confirm-name"].textContent = this.current.title; e.confirm.returnValue = ""; e.confirm.showModal(); }
+    });
+    e.confirm.addEventListener("close", () => { if (e.confirm.returnValue === "delete") this.deleteCurrent(); });
+    e.filter.addEventListener("input", () => this.filterHistory());
+    e["account-close"].addEventListener("click", () => e["account-panel"].close());
+    e["sign-out"].addEventListener("click", () => this.signOut());
+    e["name-form"].addEventListener("submit", async event => {
+      event.preventDefault();
+      try { await this.api("/api/account", "PATCH", {name: e["name-input"].value}); await this.openAccount(); this.setStatus("Name saved."); }
+      catch (error) { this.setStatus(error.message, true); }
+    });
+    e["password-form"].addEventListener("submit", event => { event.preventDefault(); this.changePassword(); });
+    e["delete-account"].addEventListener("click", () => {
+      e["delete-account-form"].reset(); e["delete-note"].hidden = true; e["delete-account-dialog"].showModal();
+    });
+    e["delete-cancel"].addEventListener("click", () => e["delete-account-dialog"].close());
+    e["delete-account-form"].addEventListener("submit", event => { event.preventDefault(); this.deleteAccount(); });
+    e.rename.addEventListener("click", () => {
+      if (!this.current) return;
+      e["rename-input"].value = this.current.title; e["rename-note"].hidden = true; e["rename-dialog"].showModal();
+    });
+    e["rename-cancel"].addEventListener("click", () => e["rename-dialog"].close());
+    e["rename-form"].addEventListener("submit", event => { event.preventDefault(); this.renameCurrent(); });
+    for (const button of document.querySelectorAll(".example")) {
+      button.addEventListener("click", () => { e.question.value = button.dataset.query; e.question.focus(); });
+    }
+    try {
+      this.session = await this.api("/api/session");
+      e.google.hidden = e["google-divider"].hidden = !this.session.google;
+      await this.refresh();
+      if (location.hash === "#google-sign-in-failed") {
+        history.replaceState(null, "", "/app");
+        this.setStatus("Google sign-in did not complete. Please try again.", true);
+      }
+    } catch (error) { this.setStatus(error.message, true); }
+  }
+
+  setStatus(text, error = false) {
+    // The live region stays in the page so that screen readers announce the first message too.
+    this.el.status.textContent = text;
+    this.el.status.classList.toggle("error", error);
+  }
+
+  closeRail() {
+    this.el.rail.classList.remove("open");
+    this.el.backdrop.hidden = true;
+    this.el.mobile.setAttribute("aria-expanded", "false");
+  }
+
+  fieldError(note, message, ...inputs) {
+    // Show the message and mark the fields it concerns, so the error is both seen and announced.
+    note.textContent = message;
+    note.hidden = false;
+    for (const input of inputs) input.setAttribute("aria-invalid", "true");
+  }
+
+  async refresh() {
+    const e = this.el;
+    e.account.textContent = this.session.email ? "Account" : "Sign in";
+    e.recent.replaceChildren();
+    const rows = this.session.email ? await this.api("/api/conversations") : [];
+    e.filter.hidden = rows.length < 2;
+    e["history-note"].hidden = !!rows.length;
+    e["history-note"].textContent = this.session.email ? "Your conversations will appear here." : "Sign in to save your research.";
+    for (const row of rows) {
+      const button = this.node("button", row.title);
+      button.title = row.title;
+      if (this.current?.id === row.id) button.setAttribute("aria-current", "page");
+      button.addEventListener("click", () => this.openConversation(row.id));
+      e.recent.append(button);
+    }
+    this.filterHistory();
+  }
+
+  filterHistory() {
+    const term = this.el.filter.value.trim().toLowerCase();
+    for (const button of this.el.recent.children) {
+      button.hidden = !!term && !button.title.toLowerCase().includes(term);
+    }
+  }
+
+  authView(mode) {
+    this.authMode = mode;
+    const register = mode === "register";
+    this.el["auth-title"].textContent = register ? "Create an account" : "Sign in";
+    this.el["auth-submit"].textContent = register ? "Create account" : "Sign in";
+    this.el["switch-auth"].textContent = register ? "Already have an account? Sign in" : "Create an account";
+    this.el.password.autocomplete = register ? "new-password" : "current-password";
+    this.el["name-label"].hidden = !register;
+    this.el["auth-error"].hidden = true;
+  }
+
+  async accountAction() {
+    if (this.busy) return;
+    if (!this.session.email) {
+      this.authView("login");
+      this.el.auth.showModal();
+      return;
+    }
+    await this.openAccount();
+  }
+
+  async openAccount() {
+    const e = this.el;
+    try {
+      const account = await this.api("/api/account");
+      const methods = [account.has_password ? "Password" : "", ...account.providers.map(name => name[0].toUpperCase() + name.slice(1))];
+      e["account-name"].textContent = account.name || "Your account";
+      e["account-email"].textContent = account.email;
+      e["name-input"].value = account.name;
+      e["account-meta"].textContent = "Member since " + new Date(account.created_at).toLocaleDateString(undefined, {year: "numeric", month: "long", day: "numeric"}) +
+        " · Sign-in: " + methods.filter(Boolean).join(", ");
+      e["stat-conversations"].textContent = account.conversations;
+      e["stat-questions"].textContent = account.questions;
+      e["stat-sources"].textContent = account.sources;
+      e["password-title"].textContent = account.has_password ? "Change password" : "Set a password";
+      e["current-label"].hidden = !account.has_password;
+      e["password-form"].reset();
+      e["password-note"].hidden = true;
+      if (!e["account-panel"].open) e["account-panel"].showModal();
+    } catch (error) { this.setStatus(error.message, true); }
+  }
+
+  async signOut() {
+    try {
+      this.session = await this.api("/api/auth/logout", "POST");
+      this.el["account-panel"].close();
+      this.el.question.value = "";
+      this.pending = null;
+      this.show(null);
+      await this.refresh();
+      this.setStatus("You have signed out.");
+    } catch (error) { this.setStatus(error.message, true); }
+  }
+
+  async changePassword() {
+    const e = this.el;
+    const note = e["password-note"];
+    e["password-submit"].disabled = true;
+    try {
+      await this.api("/api/account/password", "POST", {current: e["current-password"].value, password: e["new-password"].value});
+      await this.openAccount();
+      note.textContent = "Password updated.";
+      note.classList.remove("error");
+    } catch (error) {
+      note.textContent = error.message;
+      note.classList.add("error");
+    } finally { note.hidden = false; e["password-submit"].disabled = false; }
+  }
+
+  async deleteAccount() {
+    const e = this.el;
+    try {
+      this.session = await this.api("/api/account", "DELETE", {confirm: e["delete-confirm"].value.trim().toLowerCase()});
+      e["delete-account-dialog"].close();
+      e["account-panel"].close();
+      this.show(null);
+      await this.refresh();
+      this.setStatus("Your account and saved research have been deleted.");
+    } catch (error) { this.fieldError(e["delete-note"], error.message, e["delete-confirm"]); }
+  }
+
+  async renameCurrent() {
+    const e = this.el;
+    try {
+      const result = await this.api("/api/conversations/" + this.current.id, "PATCH", {title: e["rename-input"].value});
+      this.current.title = result.title;
+      e.title.textContent = result.title;
+      e["rename-dialog"].close();
+      await this.refresh();
+      this.setStatus("Conversation renamed");
+      e.rename.focus();
+    } catch (error) { this.fieldError(e["rename-note"], error.message, e["rename-input"]); }
+  }
+
+  citationText(source) {
+    return [source.authors, source.year ? "(" + source.year + ")" : ""].filter(Boolean).join(" ") +
+      ". " + source.title + ". " + source.url;
+  }
+
+  async authenticate() {
+    const e = this.el;
+    e["auth-submit"].disabled = true;
+    e["auth-error"].hidden = true;
+    try {
+      const details = {email: e.email.value, password: e.password.value};
+      if (this.authMode === "register") details.name = e.name.value;
+      this.session = await this.api("/api/auth/" + this.authMode, "POST", details);
+      e["auth-form"].reset();
+      e.auth.close();
+      await this.refresh();
+      this.setStatus("");
+    } catch (error) {
+      if (e.auth.open) this.fieldError(e["auth-error"], error.message, e.email, e.password);
+      else this.setStatus(error.message, true);
+    } finally { e["auth-submit"].disabled = false; }
+  }
+
+  async openConversation(id) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.show(await this.api("/api/conversations/" + id));
+      this.closeRail();
+      this.setStatus("");
+      await this.refresh();
+    } catch (error) { this.setStatus(error.message, true); }
+    finally { this.busy = false; }
+  }
+
+  async deleteCurrent() {
+    if (this.busy || !this.current) return;
+    this.busy = true;
+    try {
+      await this.api("/api/conversations/" + this.current.id, "DELETE");
+      this.show(null);
+      await this.refresh();
+      this.setStatus("Conversation deleted.");
+      this.el.question.focus();
+    } catch (error) { this.setStatus(error.message, true); }
+    finally { this.busy = false; }
+  }
+
+  async search() {
+    const e = this.el;
+    const question = e.question.value.trim();
+    if (this.busy || !question) return;
+    if (!this.session.email) { this.accountAction(); return; }
+    this.busy = true;
+    e.submit.disabled = true;
+    e.submit.textContent = "Searching…";
+    this.setStatus("Searching scholarly sources, ranking papers, and writing your answer… this can take up to a minute.");
+    let pending = null;
+    try {
+      if (!this.current) this.show(await this.api("/api/conversations", "POST"));
+      pending = this.pendingTurn(question);
+      const id = this.current.id;
+      if (this.pending?.conversationId !== id || this.pending.question !== question) {
+        this.pending = {conversationId: id, question, requestId: crypto.randomUUID()};
+      }
+      const result = await this.api("/api/conversations/" + id + "/turns", "POST", {question, request_id: this.pending.requestId});
+      this.pending = null;
+      if (e.question.value.trim() === question) e.question.value = "";  // keep anything typed while waiting
+      pending?.stop();
+      this.show(result);
+      const sources = result.turns.at(-1)?.answer.sources.length || 0;
+      this.setStatus(sources ? `Answer ready, ${sources} source${sources > 1 ? "s" : ""} cited` : "Answer ready");
+      // Move to the start of the new answer so a long answer is read from its beginning.
+      const latest = e.turns.lastElementChild;
+      const heading = latest?.querySelector("h2");
+      if (latest && heading) {
+        // The card is named by its question, so screen readers announce more than "article".
+        heading.id = heading.id || "turn-" + result.turns.at(-1).id;
+        latest.setAttribute("aria-labelledby", heading.id);
+        latest.tabIndex = -1;
+        latest.scrollIntoView({block: "start"});
+        latest.focus({preventScroll: true});
+      }
+      await this.refresh();
+    } catch (error) { pending?.stop(true); this.setStatus(error.message, true); }
+    finally { this.busy = false; e.submit.disabled = false; e.submit.textContent = "Search literature"; }
+  }
+
+  pendingTurn(question) {
+    // A placeholder answer card with the stages of the search, shown while the server works.
+    const card = this.node("article", null, "pending");
+    card.setAttribute("aria-busy", "true");
+    const stage = this.node("p", "Finding papers…", "stage");
+    card.append(this.node("h2", question), stage, this.node("div", null, "skeleton"),
+                this.node("div", null, "skeleton"), this.node("div", null, "skeleton"));
+    this.el.turns.append(card);
+    card.scrollIntoView({block: "nearest"});
+    const stages = [[4000, "Ranking papers by meaning…"], [9000, "Writing the answer with citations…"]];
+    const timers = stages.map(([delay, text]) => setTimeout(() => { stage.textContent = text; this.setStatus(text); }, delay));
+    return {stop: () => { timers.forEach(clearTimeout); card.remove(); }};
+  }
+
+  show(conversation) {
+    this.current = conversation;
+    const e = this.el;
+    e.shell.classList.toggle("start", !conversation);
+    e.intro.hidden = e.examples.hidden = !!conversation;
+    e.thread.hidden = !conversation;
+    e.question.placeholder = conversation ? "Ask a follow-up question…" : "Ask a research question…";
+    e.title.textContent = conversation?.title || "";
+    e["top-label"].textContent = conversation ? conversation.title : "Research assistant";
+    e.turns.replaceChildren();
+    for (const [index, turn] of (conversation?.turns || []).entries()) {
+      e.turns.append(this.renderTurn(turn, index === 0 && conversation.title === turn.question));
+    }
+  }
+
+  citationLink(turn, number, sourceList) {
+    const link = this.node("a", "[" + number + "]", "citation");
+    link.href = "#ref-" + turn.id + "-" + number;
+    const source = turn.answer.sources[number - 1];
+    link.setAttribute("aria-label", "Source " + number + (source ? ": " + source.title : ""));
+    link.addEventListener("click", event => {
+      // Open the source list first, then move to the card, so the jump works even while the list is closed.
+      event.preventDefault();
+      sourceList.open = true;
+      const card = document.getElementById(link.hash.slice(1));
+      if (!card) return;
+      card.returnTo = link;
+      card.scrollIntoView({block: "center"});
+      card.focus({preventScroll: true});
+    });
+    return link;
+  }
+
+  renderTurn(turn, repeatHeading) {
+    const {answer} = turn;
+    const article = this.node("article", null, "turn");
+    const sourceList = this.node("details", null, "sources");
+    article.append(this.node("h2", turn.question, repeatHeading ? "sr-only" : ""));
+    if (answer.interpretation) article.append(this.node("p", answer.interpretation, "notice"));
+    const summary = answer.summary || [];
+    if (answer.text) {
+      // A written answer: paragraphs whose [n] markers become links to the numbered sources.
+      article.append(this.node("span", answer.heading || "Answer", "answer-label"));
+      for (const block of answer.text.split(/\n\n+/)) {
+        const paragraph = this.node("p", null, "answer");
+        block.split(/(\[\d+\])/).forEach((piece) => {
+          const match = /^\[(\d+)\]$/.exec(piece);
+          if (match && Number(match[1]) <= answer.sources.length) paragraph.append(this.citationLink(turn, Number(match[1]), sourceList));
+          else if (piece) paragraph.append(piece);
+        });
+        article.append(paragraph);
+      }
+      article.append(this.node("p", answer.overview, "overview"));
+    } else if (summary.length) {
+      // A direct answer first: quoted sentences joined into one paragraph, each with its citation.
+      article.append(this.node("span", answer.heading || "Answer", "answer-label"));
+      const paragraph = this.node("p", null, "answer");
+      for (const statement of summary) {
+        paragraph.append(statement.text + " ", this.citationLink(turn, statement.citation, sourceList), " ");
+      }
+      article.append(paragraph, this.node("p", answer.overview, "overview"));
+    } else {
+      article.append(this.node("h3", "Evidence summary"), this.node("p", answer.overview));
+    }
+    if (answer.findings.length) {
+      if (summary.length || answer.text) article.append(this.node("h3", "Key evidence"));
+      const results = this.node("ul", null, "finding-list");
+      for (const finding of answer.findings) {
+        const item = this.node("li", finding.text + " ", "finding");
+        item.append(this.citationLink(turn, finding.citation, sourceList));
+        results.append(item);
+      }
+      article.append(results);
+    }
+    if (answer.notice) article.append(this.node("p", answer.notice, "notice"));
+    if (answer.sources.length || answer.leads.length) {
+      sourceList.append(this.node("summary", "Sources (" + answer.sources.length + ")" +
+        (answer.leads.length ? " · " + answer.leads.length + " related matches" : "")));
+      answer.sources.forEach((source, index) => sourceList.append(this.sourceCard(source, turn.id, index + 1)));
+      for (const lead of answer.leads) sourceList.append(this.sourceCard(lead, turn.id));
+      article.append(sourceList);
+    }
+    return article;
+  }
+
+  sourceCard(source, turnId, citation) {
+    const card = this.node("div", null, "source-card");
+    if (citation) { card.id = "ref-" + turnId + "-" + citation; card.tabIndex = -1; }
+    const link = this.node("a", (citation ? "[" + citation + "] " : "") + source.title);
+    link.href = source.url;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    card.append(link, this.node("small", [source.authors, source.year, source.provider,
+      citation ? "" : "Related match"].filter(Boolean).join(" · ")));
+    const copy = this.node("button", "Copy citation", "copy");
+    copy.type = "button";
+    copy.addEventListener("click", async () => {
+      try { await navigator.clipboard.writeText(this.citationText(source)); this.setStatus("Citation copied"); }
+      catch { this.setStatus("Copying is not available in this browser.", true); }
+    });
+    const actions = this.node("div", null, "card-actions");
+    actions.append(copy);
+    if (citation) {
+      const back = this.node("button", "Back to the answer", "back");
+      back.type = "button";
+      back.addEventListener("click", () => {
+        const target = card.returnTo || card.closest(".turn");
+        target?.scrollIntoView({block: "center"});
+        target?.focus();
+      });
+      actions.append(back);
+    }
+    card.append(actions);
+    return card;
+  }
+}
+new ResearchWorkspace().start();
+</script>
+</body>
+</html>
