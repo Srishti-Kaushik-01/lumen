@@ -1,7 +1,5 @@
 # Lumen: An Intelligent Research Assistant
 
-BCSP-064 Project, Bachelor of Computer Applications, Indira Gandhi National Open University.
-
 Lumen answers research questions in plain English with evidence from scholarly papers. It understands follow-up questions in the context of the conversation, ranks papers by meaning with a MiniLM transformer and FAISS, writes the answer with a language model, and links every cited statement to its source.
 
 ![Lumen in use](docs/demo.gif)
@@ -13,7 +11,7 @@ Lumen answers research questions in plain English with evidence from scholarly p
 
 ## Technology
 
-Python 3.11, Flask, PostgreSQL (SQLite for local use), MiniLM (all-MiniLM-L6-v2) with ONNX Runtime, FAISS, spaCy, OpenAlex, and Groq (Google Gemini as backup).
+Python 3.11, Flask, PostgreSQL, MiniLM, FAISS, spaCy, OpenAlex, and Groq.
 
 ## Running Locally
 
