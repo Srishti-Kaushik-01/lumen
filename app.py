@@ -49,10 +49,7 @@ except ImportError:
 
 
 class RateLimiter:
-    """Sliding-window request counts per key, kept in memory.
-
-    The application runs as one worker process, so a single in-memory counter covers every request.
-    """
+    """Sliding-window request counts per key, kept in memory."""
 
     MAX_KEYS = 10_000
     MAX_EVENTS = 100
@@ -82,7 +79,6 @@ class RateLimiter:
             return allowed
 
     def _store(self, key, moments):
-        # Re-inserting keeps the dictionary in order of last use, so the least recently used keys go first.
         self.events[key] = moments[-self.MAX_EVENTS:]
         while len(self.events) > self.MAX_KEYS:
             self.events.pop(next(iter(self.events)))
@@ -127,9 +123,9 @@ class ResearchRepository:
         self.setup_lock = Lock()
         self.pool = None
         if self.postgres and ConnectionPool is not None:
-            # A small pool, one connection per web server thread, avoids a new TLS handshake for every query.
-            # prepare_threshold=None keeps statements unprepared, as Neon's transaction pooler requires.
-            # Neon closes idle connections, so each one is checked before use and retired after four idle minutes.
+            # one connection per thread
+            # no prepared statements behind Neon's pooler
+            # Neon drops idle connections
             self.pool = ConnectionPool(self.location, min_size=1, max_size=4, open=True, timeout=10, max_idle=240,
                                        check=ConnectionPool.check_connection,
                                        kwargs={"row_factory": dict_row, "connect_timeout": 5,
@@ -150,8 +146,7 @@ class ResearchRepository:
         """A connection inside one transaction, committed on success and rolled back on error."""
         if self.postgres:
             with self.postgres_connection() as connection:
-                # Lumen keeps its tables in their own schema so a shared database's other tables are untouched.
-                # SET LOCAL lasts for this transaction only, which is safe behind Neon's connection pooler.
+                # own schema; SET LOCAL only lasts for this transaction
                 if not self.ready:
                     connection.execute(f'CREATE SCHEMA IF NOT EXISTS "{self.schema}"')
                 connection.execute(f'SET LOCAL search_path TO "{self.schema}"')
@@ -227,14 +222,9 @@ class ResearchRepository:
                                 FROM users WHERE email = ?""", (email,)).fetchone()
 
     def user_for_identity(self, provider, subject, email, name=""):
-        """Return (id, email, session_version) for an external identity, creating or linking it on first sign-in.
-
-        Email registration does not prove that the person owns the address, but Google has verified it.
-        When Google is first linked to an account that has a password, that password is therefore removed and
-        every other session is ended, so someone who registered the address in advance cannot keep access.
-        """
+        """Return (id, email, session_version) for an external identity, creating or linking it on first sign-in."""
         with self.transaction() as connection:
-            # "!" is not a valid Werkzeug hash, so an account created here has no usable password.
+            # "!" is never a valid hash, so no password login
             self.execute(connection, """INSERT INTO users (id, email, password_hash, created_at, name)
                          VALUES (?, ?, '!', ?, ?) ON CONFLICT(email) DO NOTHING""", (uuid4().hex, email, self.now(), name))
             user = self.execute(connection, "SELECT id FROM users WHERE email = ?", (email,)).fetchone()
@@ -414,11 +404,7 @@ class GoogleIdentity:
             return json.loads(response.read(200_000))["id_token"]
 
     def claims(self, id_token, nonce):
-        """Check the ID token and return (subject, email, name).
-
-        The token comes directly from Google's token endpoint over verified HTTPS, so OpenID Connect
-        Core 1.0 section 3.1.3.7 allows TLS server validation in place of checking the signature.
-        """
+        """Check the ID token and return (subject, email, name)."""
         payload = id_token.split(".")[1]
         data = json.loads(urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
         audience = data.get("aud")
@@ -504,7 +490,6 @@ class WorkspaceAPI:
         if request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store"
         if current_app.config["SESSION_COOKIE_SECURE"]:
-            # Production is served over HTTPS; keep browsers from sending credentials over plain HTTP.
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
         return response
 
@@ -526,7 +511,6 @@ class WorkspaceAPI:
     def owner(self):
         if not session.get("user_id"):
             abort(401, "Sign in to access this workspace.")
-        # A password change, a new Google link, or account deletion raises the version and ends this session.
         if self.repository.session_version(session["user_id"]) != session.get("version", 0):
             session.clear()
             abort(401, "Your session has ended. Sign in again.")
@@ -580,7 +564,6 @@ class WorkspaceAPI:
 
     def authenticate(self, action):
         if action == "logout":
-            # Signing out ends every session of the account, so a copied cookie stops working too.
             if session.get("user_id"):
                 self.repository.end_sessions(session["user_id"])
             session.clear()
@@ -595,8 +578,7 @@ class WorkspaceAPI:
         email = email.strip().casefold()
         if not self.EMAIL.fullmatch(email) or len(email) > 254 or not 8 <= len(password) <= 128:
             abort(400, "Enter a valid email address and a password of 8–128 characters.")
-        # Failed guesses at one account from one network address are slowed down. Only failures count,
-        # and the key includes the address, so nobody can lock the owner out by guessing from elsewhere.
+        # only failed attempts count, per email + IP
         failures = f"auth-fail:{email}|{request.remote_addr}"
         if self.limits_enabled() and self.limiter.count(failures, 300) >= 10:
             abort(429, "Too many failed attempts. Wait a few minutes and try again.")
@@ -644,10 +626,9 @@ class WorkspaceAPI:
         if not isinstance(password, str) or not 8 <= len(password) <= 128:
             abort(400, "Choose a new password of 8–128 characters.")
         stored = self.repository.password_hash(owner)
-        # Accounts created through Google have no password yet and may set one without a current password.
+        # Google-only accounts have no password yet
         if stored is None or (stored != "!" and not (isinstance(current, str) and check_password_hash(stored, current))):
             abort(400, "The current password is incorrect.")
-        # Other browsers signed in to this account are signed out; this one stays signed in.
         session["version"] = self.repository.set_password(owner, generate_password_hash(password))
         return jsonify(status="updated")
 
@@ -695,7 +676,6 @@ class WorkspaceAPI:
         if not self.repository.has_request(owner, conversation_id, request_id):
             if conversation["revision"] >= 100:
                 abort(409, "This conversation has reached 100 questions. Start a new conversation to continue.")
-            # Each answer uses the shared OpenAlex and language model allowances, so one account is capped.
             self.limit("turn", owner, 40, 3600)
             try:
                 resolved, answer = self.assistant.answer(question, conversation["turns"])
@@ -715,7 +695,7 @@ def preload(encoder):
     """Load the ranking model in the background so that the first visitor does not wait for it."""
     try:
         encoder.load()
-    except Exception:  # The first research request will try again and report the failure to the user.
+    except Exception:  # retried on first request
         logging.getLogger(__name__).exception("Could not preload the ranking model")
 
 
@@ -724,7 +704,7 @@ def create_app(config=None, repository=None, assistant=None, google=None):
     app = Flask(__name__)
     production = os.getenv("APP_ENV") == "production"
     if production:
-        # The host's HTTPS proxy terminates TLS; trust its headers so OAuth redirect URLs use https.
+        # behind Render's HTTPS proxy
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
     app.config.update(
         SECRET_KEY=os.getenv("SECRET_KEY") or (None if production else secrets.token_hex(32)),

@@ -301,7 +301,7 @@ class ResearchWorkspace {
       if (!e.rail.classList.contains("open")) return;
       if (event.key === "Escape") { this.closeRail(); e.mobile.focus(); return; }
       if (event.key === "Tab") {
-        // Keep keyboard focus inside the open history panel.
+        // keep focus inside the panel
         const items = [...e.rail.querySelectorAll("a, button, input")].filter(item => !item.hidden && item.offsetParent);
         const first = items[0], last = items.at(-1);
         if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
@@ -309,7 +309,6 @@ class ResearchWorkspace {
       }
     });
     e.backdrop.addEventListener("click", () => { this.closeRail(); e.mobile.focus(); });
-    // An error border stays only until the person edits the field.
     for (const input of document.querySelectorAll("dialog input")) {
       input.addEventListener("input", () => input.removeAttribute("aria-invalid"));
     }
@@ -365,7 +364,6 @@ class ResearchWorkspace {
   }
 
   setStatus(text, error = false) {
-    // The live region stays in the page so that screen readers announce the first message too.
     this.el.status.textContent = text;
     this.el.status.classList.toggle("error", error);
   }
@@ -377,7 +375,6 @@ class ResearchWorkspace {
   }
 
   fieldError(note, message, ...inputs) {
-    // Show the message and mark the fields it concerns, so the error is both seen and announced.
     note.textContent = message;
     note.hidden = false;
     for (const input of inputs) input.setAttribute("aria-invalid", "true");
@@ -569,16 +566,14 @@ class ResearchWorkspace {
       }
       const result = await this.api("/api/conversations/" + id + "/turns", "POST", {question, request_id: this.pending.requestId});
       this.pending = null;
-      if (e.question.value.trim() === question) e.question.value = "";  // keep anything typed while waiting
+      if (e.question.value.trim() === question) e.question.value = "";  // keep text typed while waiting
       pending?.stop();
       this.show(result);
       const sources = result.turns.at(-1)?.answer.sources.length || 0;
       this.setStatus(sources ? `Answer ready, ${sources} source${sources > 1 ? "s" : ""} cited` : "Answer ready");
-      // Move to the start of the new answer so a long answer is read from its beginning.
       const latest = e.turns.lastElementChild;
       const heading = latest?.querySelector("h2");
       if (latest && heading) {
-        // The card is named by its question, so screen readers announce more than "article".
         heading.id = heading.id || "turn-" + result.turns.at(-1).id;
         latest.setAttribute("aria-labelledby", heading.id);
         latest.tabIndex = -1;
@@ -591,7 +586,6 @@ class ResearchWorkspace {
   }
 
   pendingTurn(question) {
-    // A placeholder answer card with the stages of the search, shown while the server works.
     const card = this.node("article", null, "pending");
     card.setAttribute("aria-busy", "true");
     const stage = this.node("p", "Finding papers…", "stage");
@@ -625,7 +619,6 @@ class ResearchWorkspace {
     const source = turn.answer.sources[number - 1];
     link.setAttribute("aria-label", "Source " + number + (source ? ": " + source.title : ""));
     link.addEventListener("click", event => {
-      // Open the source list first, then move to the card, so the jump works even while the list is closed.
       event.preventDefault();
       sourceList.open = true;
       const card = document.getElementById(link.hash.slice(1));
@@ -645,7 +638,7 @@ class ResearchWorkspace {
     if (answer.interpretation) article.append(this.node("p", answer.interpretation, "notice"));
     const summary = answer.summary || [];
     if (answer.text) {
-      // A written answer: paragraphs whose [n] markers become links to the numbered sources.
+      // written answer
       article.append(this.node("span", answer.heading || "Answer", "answer-label"));
       for (const block of answer.text.split(/\n\n+/)) {
         const paragraph = this.node("p", null, "answer");
@@ -658,7 +651,7 @@ class ResearchWorkspace {
       }
       article.append(this.node("p", answer.overview, "overview"));
     } else if (summary.length) {
-      // A direct answer first: quoted sentences joined into one paragraph, each with its citation.
+      // quoted-evidence answer
       article.append(this.node("span", answer.heading || "Answer", "answer-label"));
       const paragraph = this.node("p", null, "answer");
       for (const statement of summary) {

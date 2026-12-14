@@ -1,9 +1,4 @@
-"""Lumen's research logic: context handling, scholarly retrieval, semantic ranking, and cited answers.
-
-The pipeline for one question is: resolve the conversation context, expand abbreviations, retrieve candidate
-papers from OpenAlex and a curated collection, rank them by meaning with MiniLM embeddings and FAISS, have a
-language model write the answer from the best papers, and check every citation against the paper it names.
-"""
+"""Lumen's research logic: context handling, scholarly retrieval, semantic ranking, and cited answers."""
 
 import json
 import logging
@@ -70,10 +65,8 @@ class Paper:
 class QueryProcessor:
     """Language processing for questions: key terms, follow-up detection, intent, abbreviations, sentences."""
 
-    # A follow-up refers back to the topic ("it", "they", "this"), continues it ("and…", "tell me more",
-    # "give an example"), or asks about an aspect without naming any topic ("What are the challenges?").
     REFERS_BACK = re.compile(r"\b(?:it|its|they|them|their|these|those|this)\b", re.IGNORECASE)
-    # "it" that refers to nothing, as in "Is it true that FAISS needs a GPU?", is not a reference to the topic.
+    # dummy "it", e.g. "Is it true that ..."
     EXPLETIVE = re.compile(
         r"\b(?:is it|it is|it's|was it|would it be|can it be)\s+(?:true|possible|necessary|important|better|worth|"
         r"common|safe|likely|known|correct|the case|fair|reasonable)\b|\bhow is it that\b", re.IGNORECASE)
@@ -90,13 +83,12 @@ class QueryProcessor:
               "again", "elaborate", "further"}
     GENERIC = {"compare", "describe", "explain", "find", "help", "paper", "papers", "please",
                "research", "show", "studies", "study", "summarize", "tell", "work"}
-    # Used only when spaCy cannot be loaded; close to spaCy's own English stop words for question text.
+    # stop words for when spaCy isn't available
     COMMON = set("a about also an and any are as at be been being but by can could did do does doing for from "
                  "get give go had has have how i in into is it its me my of on or our should so some than that the their "
                  "them then there these they this those to too used using very was we were what when where which "
                  "who whom why will with would you your".split())
 
-    # The synopsis's "NLP Analysis" step: the kind of answer the question asks for.
     INTENTS = (
         ("comparison", re.compile(r"\b(?:compare[sd]?|comparison|versus|vs\.?|difference between|differ|better than)\b", re.I)),
         ("limitation", re.compile(r"\b(?:limitations?|weakness(?:es)?|drawbacks?|disadvantages?|challenges?|problems?|"
@@ -126,7 +118,7 @@ class QueryProcessor:
         """Whether the question continues the conversation's topic rather than starting a new one."""
         if self.REFERS_BACK.search(self.EXPLETIVE.sub(" ", question)) or self.CONTINUES.search(question.strip()):
             return True
-        # Nothing left once aspect words are removed: the question has no topic of its own.
+        # only aspect words -> no topic of its own
         return not [term for term in self.terms(question) if term not in self.ASPECTS]
 
     def intent(self, question):
@@ -135,10 +127,7 @@ class QueryProcessor:
 
     @staticmethod
     def acronyms(text):
-        """Abbreviations such as RAG, BM25 or FAISS: 2 to 8 characters, almost all capitals or digits.
-
-        Mixed-case names such as OpenAlex, PyTorch or GitHub are not abbreviations and are left alone.
-        """
+        """Abbreviations such as RAG, BM25 or FAISS: 2 to 8 characters, almost all capitals or digits."""
         found = re.findall(r"\b[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*s?\b", text)
 
         def capitals(word):
@@ -189,8 +178,6 @@ class ConversationContext:
     def resolve(self, question, history):
         """The question with the conversation topic attached when it is a follow-up; otherwise unchanged."""
         if history and self.processor.is_follow_up(question):
-            # The topic of the latest turn: its own question, or the topic it was itself following up.
-            # Earlier turns are searched backwards so that a turn without a stored topic is skipped.
             anchor = next((self.topic(turn.get("resolved") or turn.get("question") or "")
                            for turn in reversed(history) if turn.get("resolved") or turn.get("question")), "")
             if anchor:
@@ -199,8 +186,7 @@ class ConversationContext:
 
     def search_text(self, resolved):
         """A short keyword query for OpenAlex built from the resolved question."""
-        # OpenAlex's search is keyword-based: the conversation's topic plus what the follow-up adds,
-        # so "How does it compare with fine-tuning?" searches for the topic together with fine-tuning.
+        # topic terms + up to 3 new terms from the follow-up
         anchor, _, follow = resolved.partition("\nFollow-up:")
         topic = self.processor.terms(anchor)
         extra = [term for term in self.processor.terms(follow)
@@ -209,10 +195,7 @@ class ConversationContext:
 
 
 class MiniLMEncoder:
-    """Sentence embeddings from the pretrained all-MiniLM-L6-v2 transformer, run on the CPU with ONNX Runtime.
-
-    The model files are downloaded once from a pinned Hugging Face revision and cached on disk.
-    """
+    """Sentence embeddings from the pretrained all-MiniLM-L6-v2 transformer, run on the CPU with ONNX Runtime."""
 
     def __init__(self, cache=None):
         self.cache = Path(cache or os.getenv("MODEL_CACHE_DIR") or Path.home() / ".cache" / "ignou-minilm")
@@ -327,7 +310,7 @@ class OpenAlexSource:
             url = scholarly_url(record.get("doi")) or work_id
             if not title or not url or record.get("is_retracted"):
                 continue
-            # Some records omit the author object; skip those names instead of dropping every live result.
+            # some records have no author object
             authors = [(entry.get("author") or {}).get("display_name")
                        for entry in (record.get("authorships") or [])[:6] if isinstance(entry, dict)]
             papers.append(Paper(title, ", ".join(filter(None, authors)), record.get("publication_year"),
@@ -391,7 +374,6 @@ class LocalCorpus:
 class SemanticRetriever:
     """Retrieval and ranking: gathers candidate papers and keeps the five closest in meaning to the question."""
 
-    # Cosine similarity below which a paper is not treated as evidence for the question.
     THRESHOLD = 0.30
 
     def __init__(self, encoder, local, external):
@@ -416,7 +398,6 @@ class SemanticRetriever:
         notice = ""
         online = []
         if self.external:
-            # One retry covers OpenAlex's brief rate limits and slow responses.
             failed = False
             for attempt in range(2):
                 try:
@@ -426,7 +407,7 @@ class SemanticRetriever:
                 except (OSError, ValueError, TypeError, AttributeError, KeyError) as error:
                     failed = True
                     logging.getLogger(__name__).warning("OpenAlex search failed (attempt %d): %s", attempt + 1, error)
-                    # Only rate limits, server errors and timeouts are worth a second try.
+                    # no point retrying other client errors
                     if isinstance(error, HTTPError) and error.code not in (429, 500, 502, 503, 504):
                         break
             if failed:
@@ -434,7 +415,7 @@ class SemanticRetriever:
         if not self.external:
             notice = "Local collection only."
         local = self.local.search(query)
-        # Only papers with an abstract can be quoted or written from, so only they compete for the top five.
+        # need an abstract to quote or write from
         candidates = [paper for paper in self.distinct([*online, *local]) if paper.abstract]
         if not candidates:
             return [], notice
@@ -448,11 +429,7 @@ class SemanticRetriever:
 
 
 class EvidenceComposer:
-    """The synopsis's "Response Structuring" step: a direct answer first, then supporting evidence.
-
-    Every sentence is quoted from a retrieved paper and carries its citation number, so the answer never
-    states anything that cannot be checked against a source.
-    """
+    """The synopsis's "Response Structuring" step: a direct answer first, then supporting evidence."""
 
     CUES = {
         "definition": re.compile(r"\b(?:is|are|refers? to|combines?|describes?|denotes?|means?|defined as)\b", re.I),
@@ -480,7 +457,7 @@ class EvidenceComposer:
         if intent in self.CUES:
             ranking += [self.BONUS[intent] * bool(self.CUES[intent].search(text)) for text in sentences]
         best = int(ranking.argmax())
-        # A curated summary opens with its definition; prefer it for "what is" and "how" questions.
+        # curated summaries open with the definition
         if (intent in {"definition", "mechanism", "general"} and paper.provider == "Local corpus"
                 and scores[0] >= max(0.27, scores[best] - 0.15)):
             best = 0
@@ -497,7 +474,6 @@ class EvidenceComposer:
                 statements.append((chosen[0], order, paper, chosen[1]))
         statements = statements[:4]
         if statements:
-            # Lead with the sentence that best answers the question; keep the rest in relevance order.
             lead = max(statements, key=lambda item: item[0])
             statements = [lead] + [item for item in statements if item is not lead]
         sources, cited = [], []
@@ -517,16 +493,10 @@ class EvidenceComposer:
 
 
 class AnswerWriter:
-    """Response Generation: a language model writes the answer in plain prose from the retrieved papers.
-
-    The model sees only the numbered paper summaries and is told to cite them as [1], [2]. Any citation
-    number that does not match a supplied paper is removed before the answer is shown. Subclasses send
-    the request to a particular provider; when a model is busy, the next model in FALLBACKS is tried.
-    """
+    """Response Generation: a language model writes the answer in plain prose from the retrieved papers."""
 
     PROVIDER = "language model"
     FALLBACKS = ()
-    # Longest wait for one request, and the least time worth starting another attempt with.
     REQUEST_SECONDS = 25
     MINIMUM_SECONDS = 5
     STYLE = {
@@ -598,16 +568,16 @@ class AnswerWriter:
     @staticmethod
     def clean(text, count):
         """Tidy the model's text into paragraphs and remove citation numbers outside 1..count."""
-        # Some models write non-breaking hyphens and narrow spaces, which break search and copying.
+        # normalise unusual hyphens and spaces
         text = text.translate({0x2010: "-", 0x2011: "-", 0x2012: "-", 0x00A0: " ", 0x202F: " ", 0x2009: " "})
-        # Full-width citation marks such as 【1】 or 【1†source】 become [1].
+        # 【1】 / 【1†source】 -> [1]
         text = re.sub(r"[【［]\s*(\d+)[^】］\]]{0,40}[】］]", r"[\1]", text)
         text = re.sub(r"[*#`_]{1,3}", "", text)
         text = re.sub(r"\[(\d+)\]", lambda m: m.group(0) if 1 <= int(m.group(1)) <= count else "", text)
         text = re.sub(r"[ \t]+([.,;:])", r"\1", text)
         paragraphs = [re.sub(r"\s+", " ", block).strip() for block in re.split(r"\n\s*\n", text)]
         paragraphs = [block for block in paragraphs if block]
-        # An answer cut off by the length limit ends mid-sentence; keep it only up to its last full sentence.
+        # drop a trailing half sentence if the reply was cut off
         while paragraphs and not re.search(r"[.!?)\]]$", paragraphs[-1]):
             last = paragraphs.pop()
             complete = re.match(r"(.*[.!?](?:\s*\[\d+\])*)\s", last + " ", re.S)
@@ -629,7 +599,6 @@ class GroqWriter(AnswerWriter):
         super().__init__(key, model or os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b", timeout)
 
     def send(self, model, prompt, timeout):
-        # Reasoning models are asked to reason briefly and to return only the answer.
         options = {"reasoning_effort": "low", "include_reasoning": False} if model.startswith("openai/") else {}
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
                            "temperature": 0.3, "max_completion_tokens": 3000, **options}).encode()
@@ -646,7 +615,6 @@ class GeminiWriter(AnswerWriter):
 
     PROVIDER = "Gemini"
     ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    # Tried in turn when the main model is busy; Google reports high demand on individual models at times.
     FALLBACKS = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3-flash-preview")
 
     def __init__(self, key, model=None, timeout=45):
@@ -662,7 +630,7 @@ class GeminiWriter(AnswerWriter):
         with urlopen(request, timeout=timeout) as response:
             payload = json.loads(response.read(1_000_000))
         parts = payload["candidates"][0]["content"]["parts"]
-        # Thinking models return their reasoning as separate parts marked "thought"; only the answer is kept.
+        # skip reasoning parts
         return "".join(part.get("text", "") for part in parts if not part.get("thought"))
 
 
@@ -700,11 +668,9 @@ class UnsupportedAnswer(ValueError):
 class ResearchAssistant:
     """Runs the complete research pipeline for one question."""
 
-    # Total time one answer may take, kept well inside the web server's 120-second worker timeout.
+    # stay well under gunicorn's 120 s timeout
     BUDGET_SECONDS = 80
-    # Cosine similarity a cited sentence needs with some sentence of the paper it cites.
     SUPPORT = 0.30
-    # How far below the best-matching paper a cited paper may score and still keep its citation.
     MARGIN = 0.10
 
     def __init__(self, encoder, external, writer=None):
@@ -732,7 +698,7 @@ class ResearchAssistant:
                 except (OSError, ValueError, TypeError, AttributeError, KeyError):
                     expansion = None
                 if expansion is not None:
-                    # Remember the result, including "no expansion", so the abbreviation is looked up only once.
+                    # cache misses too
                     if len(self.expansions) >= 512:
                         self.expansions.pop(next(iter(self.expansions)), None)
                     self.expansions[acronym] = expansion
@@ -747,14 +713,13 @@ class ResearchAssistant:
         contextual = self.context.resolve(question, history)
         resolved, interpretation = self.interpret(contextual)
         if contextual != question:
-            # Show the reader which earlier topic the follow-up was linked to.
             topic = ConversationContext.topic(contextual)
             linked = f"Read as a follow-up to “{topic[:120]}”."
             interpretation = " ".join(filter(None, [linked, interpretation]))
         intent = self.processor.intent(question)
         ranked, notice = self.retriever.retrieve(resolved, self.context.search_text(resolved))
         answer = None
-        # With no matching paper there is nothing to cite, so no answer is written from general knowledge.
+        # nothing to cite -> no written answer
         if self.writer and ranked:
             try:
                 answer = self.generate(question, resolved, history, ranked, notice, intent, deadline)
@@ -771,11 +736,7 @@ class ResearchAssistant:
         return resolved, answer
 
     def supported(self, paragraphs, papers):
-        """Remove citation marks whose sentence is not close in meaning to any sentence of the cited paper.
-
-        The writer may cite the wrong paper for a claim; a range check alone would let that through.
-        Returns the checked paragraphs and the number of citation marks removed.
-        """
+        """Remove citation marks whose sentence is not close in meaning to any sentence of the cited paper."""
         pieces = [self.split(block) for block in paragraphs]
         claims = [(b, s, int(n)) for b, block in enumerate(pieces) for s, sentence in enumerate(block)
                   for n in dict.fromkeys(re.findall(r"\[(\d+)\]", sentence))]
@@ -795,13 +756,12 @@ class ResearchAssistant:
         for (b, s, number), vector in zip(claims, claim_vectors):
             scores = {other: float((paper_vectors[low:high] @ vector).max()) for other, (low, high) in spans.items()}
             best = scores.get(number, 0.0)
-            # A citation stands only if its sentence is close to the cited paper, and that paper is the best
-            # or nearly the best match among the supplied papers; otherwise another paper says it better.
+            # keep the citation only if the paper supports the sentence and no other paper is clearly better
             if best < self.SUPPORT or best < max(scores.values()) - self.MARGIN:
                 pieces[b][s] = re.sub(r"\s*\[" + str(number) + r"\]", "", pieces[b][s])
                 removed += 1
                 if not re.search(r"\[\d+\]", pieces[b][s]):
-                    dropped.add((b, s))  # nothing supports the sentence any more, so it is not shown
+                    dropped.add((b, s))
         blocks = [" ".join(text for s, text in enumerate(block) if (b, s) not in dropped)
                   for b, block in enumerate(pieces)]
         return [block for block in blocks if block.strip()], removed
@@ -829,7 +789,7 @@ class ResearchAssistant:
         if not paragraphs:
             raise ValueError("empty answer")
         paragraphs, unsupported = self.supported(paragraphs, papers)
-        # Keep only the papers the answer cites, numbered in order of first citation.
+        # renumber by first citation
         order = []
         for number in re.findall(r"\[(\d+)\]", " ".join(paragraphs)):
             if 1 <= int(number) <= len(papers) and int(number) not in order:
@@ -840,7 +800,6 @@ class ResearchAssistant:
         cited = [papers[old - 1] for old in order]
         if not cited:
             raise UnsupportedAnswer("the written answer cites none of the papers")
-        # The quote shown for a source is the sentence of that paper closest to the claim that cites it.
         claim_for = {}
         for sentence in self.split(" ".join(paragraphs)):
             for number in re.findall(r"\[(\d+)\]", sentence):
@@ -848,7 +807,7 @@ class ResearchAssistant:
         findings = []
         for number, paper in enumerate(cited, start=1):
             chosen = self.composer.best_sentence(claim_for.get(number, resolved), paper, intent)
-            if chosen and len(chosen[1].split()) >= 10:  # skip linking sentences such as "This is where X steps in."
+            if chosen and len(chosen[1].split()) >= 10:  # skip short linking sentences
                 findings.append({"text": chosen[1], "citation": number})
         cited_urls = {paper.url for paper in cited}
         overview = (f"Written from {len(cited)} paper{'s' if len(cited) > 1 else ''}. Numbers in brackets link "
@@ -865,5 +824,5 @@ class ResearchAssistant:
 
 
 if __name__ == "__main__":
-    # Download and check the model files ahead of time, for example during a deployment build.
+    # pre-download the model (build step)
     MiniLMEncoder().load()
