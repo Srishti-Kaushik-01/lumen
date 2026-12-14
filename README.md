@@ -27,20 +27,6 @@ python app.py                     # starts the application
 
 Open [http://127.0.0.1:5000](http://127.0.0.1:5000) in a browser.
 
-## Configuration
-
-Settings are read from environment variables or from a `code/.env` file containing `NAME=value` lines. All are optional for local use.
-
-| Variable                                                 | Purpose                                                                 |
-| -------------------------------------------------------- | ----------------------------------------------------------------------- |
-| `GROQ_API_KEY`                                         | Language model that writes the answers (free key from console.groq.com) |
-| `GEMINI_API_KEY`                                       | Backup language model (free key from aistudio.google.com)               |
-| `OPENALEX_API_KEY`                                     | Higher search allowance on OpenAlex                                     |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`           | Enables “Continue with Google”                                        |
-| `DATABASE_URL`, `SECRET_KEY`, `APP_ENV=production` | Required for deployment                                                 |
-
-Without a language model key, answers are given as quoted evidence from the papers.
-
 ## Testing
 
 From the project root:
