@@ -1,4 +1,9 @@
-"""Context, scholarly retrieval, pretrained inference, and attributable answers."""
+"""Lumen's research logic: context handling, scholarly retrieval, semantic ranking, and cited answers.
+
+The pipeline for one question is: resolve the conversation context, expand abbreviations, retrieve candidate
+papers from OpenAlex and a curated collection, rank them by meaning with MiniLM embeddings and FAISS, have a
+language model write the answer from the best papers, and check every citation against the paper it names.
+"""
 
 import json
 import logging
@@ -29,9 +34,11 @@ MODEL_REPOSITORY = "Xenova/all-MiniLM-L6-v2"
 MODEL_REVISION = "751bff37182d3f1213fa05d7196b954e230abad9"
 MODEL_FILES = ("tokenizer.json", "onnx/model_quantized.onnx")
 FAISS_THREADS = 1
+USER_AGENT = "Lumen/1.0 (BCSP-064 research assistant)"
 
 
 def scholarly_url(value):
+    """Return value if it is an https link to doi.org, openalex.org or arxiv.org, otherwise an empty string."""
     if not isinstance(value, str) or any(char.isspace() for char in value):
         return ""
     try:
@@ -45,6 +52,8 @@ def scholarly_url(value):
 
 @dataclass(frozen=True)
 class Paper:
+    """One scholarly work: its citation details and the abstract used as evidence."""
+
     title: str
     authors: str
     year: int | None
@@ -54,10 +63,13 @@ class Paper:
     work_id: str = ""
 
     def reference(self):
+        """The citation details shown to the user and stored with an answer (everything but the abstract)."""
         return {field: value for field, value in asdict(self).items() if field != "abstract"}
 
 
 class QueryProcessor:
+    """Language processing for questions: key terms, follow-up detection, intent, abbreviations, sentences."""
+
     # A follow-up refers back to the topic ("it", "they", "this"), continues it ("and…", "tell me more",
     # "give an example"), or asks about an aspect without naming any topic ("What are the challenges?").
     REFERS_BACK = re.compile(r"\b(?:it|its|they|them|their|these|those|this)\b", re.IGNORECASE)
@@ -102,6 +114,7 @@ class QueryProcessor:
             self.nlp.add_pipe("sentencizer")
 
     def terms(self, value):
+        """Distinct lower-case content words, without stop words and words too general to search for."""
         if self.nlp:
             tokens = (token.lower_ for token in self.nlp.make_doc(value) if
                       not token.is_stop and (token.is_alpha or token.like_num))
@@ -110,12 +123,14 @@ class QueryProcessor:
         return list(dict.fromkeys(token for token in tokens if len(token) > 1 and token not in self.GENERIC))
 
     def is_follow_up(self, question):
+        """Whether the question continues the conversation's topic rather than starting a new one."""
         if self.REFERS_BACK.search(self.EXPLETIVE.sub(" ", question)) or self.CONTINUES.search(question.strip()):
             return True
         # Nothing left once aspect words are removed: the question has no topic of its own.
         return not [term for term in self.terms(question) if term not in self.ASPECTS]
 
     def intent(self, question):
+        """The kind of answer asked for: definition, mechanism, comparison, limitation, application or general."""
         return next((name for name, pattern in self.INTENTS if pattern.search(question.strip())), "general")
 
     @staticmethod
@@ -125,6 +140,7 @@ class QueryProcessor:
         Mixed-case names such as OpenAlex, PyTorch or GitHub are not abbreviations and are left alone.
         """
         found = re.findall(r"\b[A-Z][A-Za-z0-9]*[A-Z][A-Za-z0-9]*s?\b", text)
+
         def capitals(word):
             core = word[:-1] if word.endswith("s") else word
             return sum(c.isupper() or c.isdigit() for c in core) >= max(2, len(core) - 1)
@@ -152,6 +168,7 @@ class QueryProcessor:
         return counts.most_common(1)[0][0] if counts else ""
 
     def sentences(self, value):
+        """The sentences of a text (the first 6,000 characters)."""
         text = value[:6000]
         if self.nlp:
             return [span.text.strip() for span in self.nlp(text).sents]
@@ -159,6 +176,8 @@ class QueryProcessor:
 
 
 class ConversationContext:
+    """Context Management: links follow-up questions to the topic of the conversation."""
+
     def __init__(self, processor):
         self.processor = processor
 
@@ -168,6 +187,7 @@ class ConversationContext:
         return resolved.split("\nFollow-up:", 1)[0].strip()
 
     def resolve(self, question, history):
+        """The question with the conversation topic attached when it is a follow-up; otherwise unchanged."""
         if history and self.processor.is_follow_up(question):
             # The topic of the latest turn: its own question, or the topic it was itself following up.
             # Earlier turns are searched backwards so that a turn without a stored topic is skipped.
@@ -178,6 +198,7 @@ class ConversationContext:
         return question
 
     def search_text(self, resolved):
+        """A short keyword query for OpenAlex built from the resolved question."""
         # OpenAlex's search is keyword-based: the conversation's topic plus what the follow-up adds,
         # so "How does it compare with fine-tuning?" searches for the topic together with fine-tuning.
         anchor, _, follow = resolved.partition("\nFollow-up:")
@@ -187,13 +208,19 @@ class ConversationContext:
         return " ".join(topic[:8 - len(extra)] + extra) or anchor[:160]
 
 
-class HuggingFaceEncoder:
+class MiniLMEncoder:
+    """Sentence embeddings from the pretrained all-MiniLM-L6-v2 transformer, run on the CPU with ONNX Runtime.
+
+    The model files are downloaded once from a pinned Hugging Face revision and cached on disk.
+    """
+
     def __init__(self, cache=None):
         self.cache = Path(cache or os.getenv("MODEL_CACHE_DIR") or Path.home() / ".cache" / "ignou-minilm")
         self.session = None
         self.lock = Lock()
 
     def _asset(self, relative_path):
+        """Path of a cached model file, downloading it first if needed (written atomically)."""
         target = self.cache / Path(relative_path).name
         if target.is_file():
             return target
@@ -212,6 +239,7 @@ class HuggingFaceEncoder:
         return target
 
     def load(self):
+        """Load the tokenizer and the ONNX model once; safe to call from several threads."""
         with self.lock:
             if self.session is not None:
                 return
@@ -227,6 +255,7 @@ class HuggingFaceEncoder:
             self.inputs = {entry.name for entry in self.session.get_inputs()}
 
     def encode(self, texts):
+        """Unit-length 384-dimensional embeddings (mean pooling over tokens), one row per text."""
         self.load()
         batches = []
         for start in range(0, len(texts), 12):
@@ -247,8 +276,9 @@ class HuggingFaceEncoder:
 
 
 class OpenAlexSource:
-    SELECT = "id,doi,display_name,publication_year,authorships,abstract_inverted_index,is_retracted"
+    """Keyword search over the OpenAlex index of scholarly works."""
 
+    SELECT = "id,doi,display_name,publication_year,authorships,abstract_inverted_index,is_retracted"
     CACHE_SECONDS = 600
 
     def __init__(self, key=None, timeout=5):
@@ -273,6 +303,7 @@ class OpenAlexSource:
 
     @staticmethod
     def restore_abstract(index):
+        """Rebuild an abstract from OpenAlex's inverted index (word -> positions)."""
         if not isinstance(index, dict):
             return ""
         terms = {position: word for word, positions in index.items()
@@ -281,8 +312,9 @@ class OpenAlexSource:
         return " ".join(terms[position] for position in sorted(terms))
 
     def fetch(self, query):
+        """Query OpenAlex and return the non-retracted works that have a title and a valid link."""
         params = urlencode({"search": query, "per-page": 12, "select": self.SELECT})
-        headers = {"User-Agent": "BCSP-064 Research Assistant/1.0", "Accept": "application/json"}
+        headers = {"User-Agent": USER_AGENT, "Accept": "application/json"}
         if self.key:
             headers["Authorization"] = f"Bearer {self.key}"
         request = Request(f"https://api.openalex.org/works?{params}", headers=headers)
@@ -352,10 +384,13 @@ class LocalCorpus:
     )
 
     def search(self, _query):
+        """The whole collection; it is small enough to be ranked in full for every question."""
         return self.PAPERS
 
 
 class SemanticRetriever:
+    """Retrieval and ranking: gathers candidate papers and keeps the five closest in meaning to the question."""
+
     # Cosine similarity below which a paper is not treated as evidence for the question.
     THRESHOLD = 0.30
 
@@ -366,6 +401,7 @@ class SemanticRetriever:
 
     @staticmethod
     def distinct(papers):
+        """Papers without duplicates, matched by link, normalised title, or OpenAlex identifier."""
         seen = set()
         for paper in papers:
             keys = {paper.url.casefold(), re.sub(r"\W", "", paper.title.casefold())}
@@ -376,6 +412,7 @@ class SemanticRetriever:
             seen.update(keys)
 
     def retrieve(self, resolved, query):
+        """(paper, cosine similarity) pairs for the best matches, and a notice for the user (or "")."""
         notice = ""
         online = []
         if self.external:
@@ -417,7 +454,6 @@ class EvidenceComposer:
     states anything that cannot be checked against a source.
     """
 
-    LIMITATION = re.compile(r"\b(?:limitations?|weakness(?:es)?|trade[- ]?offs?|drawbacks?|challenges?)\b", re.I)
     CUES = {
         "definition": re.compile(r"\b(?:is|are|refers? to|combines?|describes?|denotes?|means?|defined as)\b", re.I),
         "mechanism": re.compile(r"\b(?:uses?|using|by|through|retriev\w*|learns?|encod\w*|combin\w*|comput\w*)\b", re.I),
@@ -434,6 +470,7 @@ class EvidenceComposer:
         self.encoder = encoder
 
     def best_sentence(self, resolved, paper, intent):
+        """(score, sentence) for the sentence of the paper that best answers the question, or None."""
         sentences = [text for text in self.processor.sentences(paper.abstract) if 35 <= len(text) <= 400][:22]
         if not sentences:
             return None
@@ -452,6 +489,7 @@ class EvidenceComposer:
         return float(ranking[best]), sentences[best]
 
     def compose(self, resolved, ranked, notice, intent="general"):
+        """An answer built only from quoted sentences, used when no language model answer is available."""
         statements = []
         for order, (paper, _) in enumerate(ranked):
             chosen = self.best_sentence(resolved, paper, intent)
@@ -478,16 +516,19 @@ class EvidenceComposer:
                 "findings": findings, "sources": sources, "leads": leads, "notice": notice}
 
 
-class GeminiWriter:
+class AnswerWriter:
     """Response Generation: a language model writes the answer in plain prose from the retrieved papers.
 
-    The model sees only the numbered paper summaries, is told to cite them as [1], [2], and any citation
-    number that does not match a supplied paper is removed before the answer is shown.
+    The model sees only the numbered paper summaries and is told to cite them as [1], [2]. Any citation
+    number that does not match a supplied paper is removed before the answer is shown. Subclasses send
+    the request to a particular provider; when a model is busy, the next model in FALLBACKS is tried.
     """
 
-    ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-    # Tried in turn when the main model is busy; Google reports high demand on individual models at times.
-    FALLBACKS = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3-flash-preview")
+    PROVIDER = "language model"
+    FALLBACKS = ()
+    # Longest wait for one request, and the least time worth starting another attempt with.
+    REQUEST_SECONDS = 25
+    MINIMUM_SECONDS = 5
     STYLE = {
         "definition": "Begin with a one-sentence definition, then explain the idea in simple terms.",
         "mechanism": "Explain step by step how it works.",
@@ -497,9 +538,9 @@ class GeminiWriter:
         "general": "Answer the question directly, then add the most useful supporting detail.",
     }
 
-    def __init__(self, key, model=None, timeout=45):
+    def __init__(self, key, model, timeout):
         self.key = key
-        self.model = model or os.getenv("GEMINI_MODEL") or "gemini-flash-latest"
+        self.model = model
         self.timeout = timeout
 
     def prompt(self, question, history, papers, intent):
@@ -525,43 +566,38 @@ class GeminiWriter:
             + f"Question: {question}"
         )
 
-    def deadline(self, limit=None):
-        """This writer's own time limit, shortened to the request's overall budget when one is given."""
-        own = time.monotonic() + self.timeout
-        return min(own, limit) if limit else own
-
-    @staticmethod
-    def remaining(deadline, cap):
+    def remaining(self, deadline):
+        """Seconds the next request may take, or TimeoutError when too little of the budget is left."""
         left = deadline - time.monotonic()
-        if left < 5:
+        if left < self.MINIMUM_SECONDS:
             raise TimeoutError("no time left in the answer budget")
-        return min(cap, left)
+        return min(self.REQUEST_SECONDS, left)
+
+    def send(self, model, prompt, timeout):
+        """Send the prompt to one model and return the text it wrote."""
+        raise NotImplementedError
 
     def write(self, question, history, papers, intent, deadline=None):
-        body = json.dumps({
-            "contents": [{"role": "user", "parts": [{"text": self.prompt(question, history, papers, intent)}]}],
-            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4000},
-        }).encode()
-        # Busy or rate-limited responses move on to the next model in the chain.
-        attempts = [self.model, *(name for name in self.FALLBACKS if name != self.model)]
-        deadline = self.deadline(deadline)
-        for number, model in enumerate(attempts):
-            request = Request(self.ENDPOINT.format(model=model), data=body, method="POST",
-                              headers={"Content-Type": "application/json", "x-goog-api-key": self.key})
+        """Write the answer as a list of paragraphs, within this writer's time limit and the overall deadline."""
+        prompt = self.prompt(question, history, papers, intent)
+        own = time.monotonic() + self.timeout
+        deadline = min(own, deadline) if deadline else own
+        models = [self.model, *(name for name in self.FALLBACKS if name != self.model)]
+        for number, model in enumerate(models):
             try:
-                with urlopen(request, timeout=self.remaining(deadline, 25)) as response:
-                    payload = json.loads(response.read(1_000_000))
+                text = self.send(model, prompt, self.remaining(deadline))
                 break
             except (HTTPError, TimeoutError) as error:
                 busy = isinstance(error, TimeoutError) or error.code in (429, 500, 503)
-                if not busy or number == len(attempts) - 1 or deadline - time.monotonic() < 8:
+                if not busy or number == len(models) - 1:
                     raise
-                logging.getLogger(__name__).warning("Gemini model %s busy (%s); trying the next model", model, error)
-        parts = payload["candidates"][0]["content"]["parts"]
-        return self.clean("".join(part.get("text", "") for part in parts if not part.get("thought")), len(papers))
+                logging.getLogger(__name__).warning("%s model %s is busy (%s); trying the next model",
+                                                    self.PROVIDER, model, error)
+        return self.clean(text, len(papers))
 
     @staticmethod
     def clean(text, count):
+        """Tidy the model's text into paragraphs and remove citation numbers outside 1..count."""
         # Some models write non-breaking hyphens and narrow spaces, which break search and copying.
         text = text.translate({0x2010: "-", 0x2011: "-", 0x2012: "-", 0x00A0: " ", 0x202F: " ", 0x2009: " "})
         # Full-width citation marks such as 【1】 or 【1†source】 become [1].
@@ -581,37 +617,53 @@ class GeminiWriter:
         return paragraphs
 
 
-class GroqWriter(GeminiWriter):
-    """The same instructions and checks as GeminiWriter, sent to open-weight models served by Groq."""
+class GroqWriter(AnswerWriter):
+    """Answers written by open-weight models served by Groq (the primary writer)."""
 
+    PROVIDER = "Groq"
     ENDPOINT = "https://api.groq.com/openai/v1/chat/completions"
     FALLBACKS = ("qwen/qwen3.8-27b",)
+    REQUEST_SECONDS = 20
 
     def __init__(self, key, model=None, timeout=30):
         super().__init__(key, model or os.getenv("GROQ_MODEL") or "openai/gpt-oss-120b", timeout)
 
-    def write(self, question, history, papers, intent, deadline=None):
-        prompt = self.prompt(question, history, papers, intent)
-        deadline = self.deadline(deadline)
-        attempts = [self.model, *(name for name in self.FALLBACKS if name != self.model)]
-        for number, model in enumerate(attempts):
-            options = {"reasoning_effort": "low", "include_reasoning": False} if model.startswith("openai/") else {}
-            body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
-                               "temperature": 0.3, "max_completion_tokens": 3000, **options}).encode()
-            request = Request(self.ENDPOINT, data=body, method="POST", headers={
-                "Content-Type": "application/json", "Authorization": f"Bearer {self.key}", "User-Agent": "Lumen/1.0"})
-            try:
-                with urlopen(request, timeout=self.remaining(deadline, 20)) as response:
-                    payload = json.loads(response.read(1_000_000))
-                break
-            except (HTTPError, TimeoutError) as error:
-                busy = isinstance(error, TimeoutError) or error.code in (429, 500, 503)
-                if not busy or number == len(attempts) - 1 or deadline - time.monotonic() < 6:
-                    raise
-                logging.getLogger(__name__).warning("Groq model %s busy (%s); trying the next model", model, error)
+    def send(self, model, prompt, timeout):
+        # Reasoning models are asked to reason briefly and to return only the answer.
+        options = {"reasoning_effort": "low", "include_reasoning": False} if model.startswith("openai/") else {}
+        body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}],
+                           "temperature": 0.3, "max_completion_tokens": 3000, **options}).encode()
+        request = Request(self.ENDPOINT, data=body, method="POST", headers={
+            "Content-Type": "application/json", "Authorization": f"Bearer {self.key}", "User-Agent": USER_AGENT})
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read(1_000_000))
         text = payload["choices"][0]["message"].get("content") or ""
-        text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
-        return self.clean(text, len(papers))
+        return re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+
+
+class GeminiWriter(AnswerWriter):
+    """Answers written by Google Gemini, used when Groq cannot be reached."""
+
+    PROVIDER = "Gemini"
+    ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    # Tried in turn when the main model is busy; Google reports high demand on individual models at times.
+    FALLBACKS = ("gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-3-flash-preview")
+
+    def __init__(self, key, model=None, timeout=45):
+        super().__init__(key, model or os.getenv("GEMINI_MODEL") or "gemini-flash-latest", timeout)
+
+    def send(self, model, prompt, timeout):
+        body = json.dumps({
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": {"temperature": 0.3, "maxOutputTokens": 4000},
+        }).encode()
+        request = Request(self.ENDPOINT.format(model=model), data=body, method="POST", headers={
+            "Content-Type": "application/json", "x-goog-api-key": self.key, "User-Agent": USER_AGENT})
+        with urlopen(request, timeout=timeout) as response:
+            payload = json.loads(response.read(1_000_000))
+        parts = payload["candidates"][0]["content"]["parts"]
+        # Thinking models return their reasoning as separate parts marked "thought"; only the answer is kept.
+        return "".join(part.get("text", "") for part in parts if not part.get("thought"))
 
 
 class WriterChain:
@@ -622,6 +674,7 @@ class WriterChain:
         self.model = " / ".join(writer.model for writer in writers)
 
     def write(self, question, history, papers, intent, deadline=None):
+        """The first answer any writer produces; the last writer's error is raised if all of them fail."""
         for number, writer in enumerate(self.writers):
             try:
                 return writer.write(question, history, papers, intent, deadline)
@@ -633,6 +686,7 @@ class WriterChain:
 
 
 def configured_writer():
+    """The writers for which an API key is configured, Groq first; None when there is none."""
     writers = [GroqWriter(os.environ["GROQ_API_KEY"])] if os.getenv("GROQ_API_KEY") else []
     if os.getenv("GEMINI_API_KEY"):
         writers.append(GeminiWriter(os.environ["GEMINI_API_KEY"]))
@@ -644,6 +698,15 @@ class UnsupportedAnswer(ValueError):
 
 
 class ResearchAssistant:
+    """Runs the complete research pipeline for one question."""
+
+    # Total time one answer may take, kept well inside the web server's 120-second worker timeout.
+    BUDGET_SECONDS = 80
+    # Cosine similarity a cited sentence needs with some sentence of the paper it cites.
+    SUPPORT = 0.30
+    # How far below the best-matching paper a cited paper may score and still keep its citation.
+    MARGIN = 0.10
+
     def __init__(self, encoder, external, writer=None):
         processor = QueryProcessor()
         self.processor = processor
@@ -678,14 +741,8 @@ class ResearchAssistant:
                 notes.append(f"{acronym} was read as \u201c{expansion}\u201d.")
         return resolved, " ".join(notes)
 
-    # Total time one answer may take, kept well inside the web server's 120-second worker timeout.
-    BUDGET_SECONDS = 80
-    # Cosine similarity a cited sentence needs with some sentence of the paper it cites.
-    SUPPORT = 0.30
-    # How far below the best-matching paper a cited paper may score and still keep its citation.
-    MARGIN = 0.10
-
     def answer(self, question, history):
+        """(resolved question, answer) for a question asked after the given conversation history."""
         deadline = time.monotonic() + self.BUDGET_SECONDS
         contextual = self.context.resolve(question, history)
         resolved, interpretation = self.interpret(contextual)
@@ -762,10 +819,12 @@ class ResearchAssistant:
         return sentences
 
     def generate(self, question, resolved, history, ranked, notice, intent, deadline=None):
-        papers = [paper for paper, _ in ranked if paper.abstract][:5]
+        """An answer written by the language model from the ranked papers, with every citation checked."""
+        papers = [paper for paper, _ in ranked][:5]
         if not papers:
             raise ValueError("no papers to write from")
-        question_text = question if resolved == question else f"{question} (context: {resolved.split(chr(10))[0]})"
+        topic = ConversationContext.topic(resolved)
+        question_text = question if resolved == question else f"{question} (context: {topic})"
         paragraphs = self.writer.write(question_text, history, papers, intent, deadline)
         if not paragraphs:
             raise ValueError("empty answer")
@@ -806,4 +865,5 @@ class ResearchAssistant:
 
 
 if __name__ == "__main__":
-    HuggingFaceEncoder().load()
+    # Download and check the model files ahead of time, for example during a deployment build.
+    MiniLMEncoder().load()

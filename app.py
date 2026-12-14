@@ -1,4 +1,4 @@
-"""Flask entry point and persistent research workspace."""
+"""Lumen web application: pages, JSON API, accounts with email or Google sign-in, and conversation storage."""
 
 import hmac
 import json
@@ -23,15 +23,15 @@ from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from model import HuggingFaceEncoder, OpenAlexSource, ResearchAssistant, configured_writer
+from model import MiniLMEncoder, OpenAlexSource, ResearchAssistant, configured_writer
 
 
 def load_env_file(path=Path(__file__).with_name(".env")):
     """Read KEY=value lines from code/.env for local use; real environment variables take precedence."""
     if path.is_file():
         for line in path.read_text(encoding="utf-8").splitlines():
-            name, _, value = line.partition("=")
-            if name.strip() and not name.lstrip().startswith("#") and _:
+            name, separator, value = line.partition("=")
+            if separator and name.strip() and not name.lstrip().startswith("#"):
                 os.environ.setdefault(name.strip(), value.strip().strip('"').strip("'"))
 
 
@@ -49,35 +49,48 @@ except ImportError:
 
 
 class RateLimiter:
-    """Counts recent requests per key in memory; the app runs as one worker process, so one counter is enough."""
+    """Sliding-window request counts per key, kept in memory.
+
+    The application runs as one worker process, so a single in-memory counter covers every request.
+    """
+
+    MAX_KEYS = 10_000
+    MAX_EVENTS = 100
 
     def __init__(self):
         self.events = {}
         self.lock = Lock()
 
-    MAX_KEYS = 10_000
-
-    def under(self, key, limit, seconds):
-        """Whether the key has fewer than `limit` events in the last `seconds`, without recording one."""
+    def count(self, key, seconds):
+        """Number of events recorded for the key within the last `seconds`."""
         now = time.monotonic()
         with self.lock:
-            return sum(now - moment < seconds for moment in self.events.get(key, ())) < limit
+            return sum(now - moment < seconds for moment in self.events.get(key, ()))
+
+    def record(self, key):
+        """Record one event for the key."""
+        with self.lock:
+            self._store(key, [*self.events.pop(key, ()), time.monotonic()])
 
     def allow(self, key, limit, seconds):
+        """Record an event and return True if fewer than `limit` were recorded in the last `seconds`."""
         now = time.monotonic()
         with self.lock:
             recent = [moment for moment in self.events.pop(key, ()) if now - moment < seconds]
             allowed = len(recent) < limit
-            if allowed:
-                recent.append(now)
-            # Re-inserting keeps the dictionary in order of last use, so the oldest keys are dropped first.
-            self.events[key] = recent[-100:]
-            while len(self.events) > self.MAX_KEYS:
-                self.events.pop(next(iter(self.events)))
+            self._store(key, recent + [now] if allowed else recent)
             return allowed
+
+    def _store(self, key, moments):
+        # Re-inserting keeps the dictionary in order of last use, so the least recently used keys go first.
+        self.events[key] = moments[-self.MAX_EVENTS:]
+        while len(self.events) > self.MAX_KEYS:
+            self.events.pop(next(iter(self.events)))
 
 
 class ResearchRepository:
+    """Storage for accounts and conversations in PostgreSQL (production) or SQLite (local use)."""
+
     SCHEMA = (
         """CREATE TABLE IF NOT EXISTS users (
             id TEXT PRIMARY KEY, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL,
@@ -124,6 +137,7 @@ class ResearchRepository:
 
     @contextmanager
     def postgres_connection(self):
+        """A pooled PostgreSQL connection, or a new one when the pool library is not installed."""
         if self.pool is not None:
             with self.pool.connection() as connection:
                 yield connection
@@ -133,6 +147,7 @@ class ResearchRepository:
 
     @contextmanager
     def connect(self):
+        """A connection inside one transaction, committed on success and rolled back on error."""
         if self.postgres:
             with self.postgres_connection() as connection:
                 # Lumen keeps its tables in their own schema so a shared database's other tables are untouched.
@@ -152,10 +167,12 @@ class ResearchRepository:
             connection.close()
 
     def execute(self, connection, statement, values=()):
+        """Run a statement written with ? placeholders on either database, with values passed separately."""
         return connection.execute(statement.replace("?", "%s") if self.postgres else statement, values)
 
     @contextmanager
     def transaction(self):
+        """A transaction; the first call also creates the tables and applies upgrades."""
         with self.setup_lock:
             if not self.ready:
                 with self.connect() as connection:
@@ -251,8 +268,9 @@ class ResearchRepository:
                     (owner_id, owner_id, owner_id)).fetchone()
             providers = [row["provider"] for row in self.execute(
                 connection, "SELECT provider FROM identities WHERE user_id = ? ORDER BY provider", (owner_id,))]
-        return {"email": user["email"], "name": user["name"] or "", "created_at": user["created_at"], "has_password": user["password_hash"] != "!",
-                "providers": providers, "conversations": counts["conversations"], "questions": counts["questions"],
+        return {"email": user["email"], "name": user["name"] or "", "created_at": user["created_at"],
+                "has_password": user["password_hash"] != "!", "providers": providers,
+                "conversations": counts["conversations"], "questions": counts["questions"],
                 "sources": counts["sources"]}
 
     def set_name(self, owner_id, name):
@@ -273,6 +291,7 @@ class ResearchRepository:
             return row["session_version"] if row else None
 
     def end_sessions(self, owner_id):
+        """Sign out every browser signed in to the account."""
         with self.transaction() as connection:
             self.execute(connection, "UPDATE users SET session_version = session_version + 1 WHERE id = ?", (owner_id,))
 
@@ -306,6 +325,7 @@ class ResearchRepository:
                                 (conversation_id, owner_id)).rowcount > 0
 
     def get_conversation(self, owner_id, conversation_id, limit=None):
+        """A conversation with its latest turns (all, or the last `limit`) and their citations; None if not owned."""
         with self.transaction() as connection:
             row = self.execute(connection, "SELECT * FROM conversations WHERE id = ? AND owner_id = ?",
                                (conversation_id, owner_id)).fetchone()
@@ -338,6 +358,7 @@ class ResearchRepository:
                     (conversation_id, owner_id, request_id)).fetchone() is not None
 
     def save_turn(self, owner_id, conversation, request_id, question, resolved, answer):
+        """Save a turn if the conversation is unchanged since it was read; returns False if it changed."""
         conversation_id = conversation["id"]
         revision = conversation["revision"]
         title = question[:72] if revision == 0 else conversation["title"]
@@ -414,6 +435,8 @@ class GoogleIdentity:
 
 
 class WorkspaceAPI:
+    """The web pages and JSON API, with sign-in, request checks, and security headers."""
+
     GOOGLE_FAILED = "/app#google-sign-in-failed"
     EMAIL = re.compile(r"[^\s@]+@[^\s@]+\.[^\s@]+")
 
@@ -424,10 +447,13 @@ class WorkspaceAPI:
         self.dummy_hash = generate_password_hash(secrets.token_hex(16))
         self.limiter = RateLimiter()
 
+    @staticmethod
+    def limits_enabled():
+        return current_app.config.get("RATE_LIMITS", True)
+
     def limit(self, name, key, count, seconds):
-        if not current_app.config.get("RATE_LIMITS", True):
-            return
-        if not self.limiter.allow(f"{name}:{key}", count, seconds):
+        """Refuse the request with 429 once `count` requests were made in the last `seconds`."""
+        if self.limits_enabled() and not self.limiter.allow(f"{name}:{key}", count, seconds):
             abort(429, "Too many requests. Wait a minute and try again.")
 
     @staticmethod
@@ -571,8 +597,8 @@ class WorkspaceAPI:
             abort(400, "Enter a valid email address and a password of 8–128 characters.")
         # Failed guesses at one account from one network address are slowed down. Only failures count,
         # and the key includes the address, so nobody can lock the owner out by guessing from elsewhere.
-        failures = f"{email}|{request.remote_addr}"
-        if not self.limiter.under(f"auth-fail:{failures}", 10, 300) and current_app.config.get("RATE_LIMITS", True):
+        failures = f"auth-fail:{email}|{request.remote_addr}"
+        if self.limits_enabled() and self.limiter.count(failures, 300) >= 10:
             abort(429, "Too many failed attempts. Wait a few minutes and try again.")
         version = 0
         if action == "register":
@@ -586,7 +612,7 @@ class WorkspaceAPI:
             user = self.repository.user_by_email(email)
             matched = check_password_hash(user["password_hash"] if user else self.dummy_hash, password)
             if not matched or user is None:
-                self.limiter.allow(f"auth-fail:{failures}", 10**6, 300)  # record the failure
+                self.limiter.record(failures)
                 abort(401, "The email or password is incorrect.")
             user_id, version = user["id"], user["session_version"]
         self.start_session(user_id, email, version)
@@ -686,6 +712,7 @@ class WorkspaceAPI:
 
 
 def preload(encoder):
+    """Load the ranking model in the background so that the first visitor does not wait for it."""
     try:
         encoder.load()
     except Exception:  # The first research request will try again and report the failure to the user.
@@ -693,6 +720,7 @@ def preload(encoder):
 
 
 def create_app(config=None, repository=None, assistant=None, google=None):
+    """Build the application; tests pass their own configuration, storage, assistant, or Google stand-in."""
     app = Flask(__name__)
     production = os.getenv("APP_ENV") == "production"
     if production:
@@ -718,9 +746,8 @@ def create_app(config=None, repository=None, assistant=None, google=None):
     repository = repository or ResearchRepository(app.config["DATABASE_URL"])
     if assistant is None:
         external = None if os.getenv("LOCAL_ONLY") == "1" else OpenAlexSource(os.getenv("OPENALEX_API_KEY"))
-        encoder = HuggingFaceEncoder()
+        encoder = MiniLMEncoder()
         assistant = ResearchAssistant(encoder, external, configured_writer())
-        # Load the ranking model while the server starts, so the first visitor does not wait for it.
         Thread(target=preload, args=(encoder,), daemon=True).start()
     if google is None and os.getenv("GOOGLE_CLIENT_ID") and os.getenv("GOOGLE_CLIENT_SECRET"):
         google = GoogleIdentity(os.getenv("GOOGLE_CLIENT_ID"), os.getenv("GOOGLE_CLIENT_SECRET"))
